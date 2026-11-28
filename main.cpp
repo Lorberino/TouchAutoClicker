@@ -248,7 +248,7 @@ namespace {
             m_dragging = false;
             m_start = touch->getLocation();
             const CCPoint pos = this->getPosition();
-            m_offset = {pos.x - m_start.x, pos.y - m_start.y};
+            m_offset = CCPoint(pos.x - m_start.x, pos.y - m_start.y);
             return true;
         }
 
