@@ -347,8 +347,7 @@ class $modify(ACPlayer, PlayerObject) {
 
 class $modify(ACPlayLayer, PlayLayer) {
     bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
-        ac::resetAll();          // siempre empieza apagado
+        if (!PlayLayer::init(level, dontCreateObjects)) return false;        // siempre empieza apagado
         ac::attachHud(this);
         return true;
     }
