@@ -3,24 +3,28 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
+#include <cstdio>
 
 using namespace geode::prelude;
 
 namespace ac {
 
-constexpr double CPS = 10.0;
-constexpr double PERIOD = 1.0 / CPS;
-constexpr double PRESS_TIME = PERIOD * 0.5;
-
-constexpr double DELAYS[] = {
-    0.15,
-    0.20,
-    0.25,
-    0.30,
-    0.35
+// CPS options: 6, 7, 8, 9, 10, 11
+constexpr int CPS_VALUES[] = {
+    6, 7, 8, 9, 10, 11
 };
 
-constexpr int DELAY_COUNT = 5;
+constexpr int CPS_COUNT = 6;
+
+// Delay options: 150 ms to 700 ms
+constexpr int DELAY_VALUES[] = {
+    150, 200, 250, 300, 350, 400,
+    450, 500, 550, 600, 650, 700
+};
+
+constexpr int DELAY_COUNT = 12;
+
+constexpr double PRESS_RATIO = 0.5;
 
 struct State {
     bool enabled = true;
@@ -28,8 +32,10 @@ struct State {
     bool down = false;
     bool injecting = false;
     bool autoStarted = false;
+    bool dashPaused = false;
 
-    int delayIndex = 0;
+    int cpsIndex = 4;    // Default: 10 CPS
+    int delayIndex = 0;  // Default: 150 ms
 
     double phase = 0.0;
     double holdTime = 0.0;
@@ -40,9 +46,24 @@ State& getState() {
     return state;
 }
 
+int getCps() {
+    return CPS_VALUES[getState().cpsIndex];
+}
+
+int getDelayMs() {
+    return DELAY_VALUES[getState().delayIndex];
+}
+
+double getPeriod() {
+    return 1.0 / static_cast<double>(getCps());
+}
+
+double getPressTime() {
+    return getPeriod() * PRESS_RATIO;
+}
+
 double getDelay() {
-    auto& state = getState();
-    return DELAYS[state.delayIndex];
+    return static_cast<double>(getDelayMs()) / 1000.0;
 }
 
 void inject(GJBaseGameLayer* layer, bool pressed) {
@@ -64,6 +85,7 @@ void stop(GJBaseGameLayer* layer) {
 
     state.holding = false;
     state.autoStarted = false;
+    state.dashPaused = false;
     state.phase = 0.0;
     state.holdTime = 0.0;
 }
@@ -79,15 +101,33 @@ void update(
         return;
     }
 
-    // Only activate in Ball mode.
+    // Only operate in Ball mode.
     if (!player || !player->m_isBall) {
         stop(layer);
         return;
     }
 
-    // Wait for the selected delay.
+    // Pause automatic clicking during dash orbs.
+    if (player->m_isDashing) {
+        state.dashPaused = true;
+        return;
+    }
+
+    // Resume after the dash has ended.
+    if (state.dashPaused) {
+        state.dashPaused = false;
+
+        if (state.down) {
+            inject(layer, false);
+        }
+
+        state.phase = 0.0;
+        return;
+    }
+
+    // Wait for the selected starting delay.
     if (!state.autoStarted) {
-        state.holdTime += dt;
+        state.holdTime += static_cast<double>(dt);
 
         if (state.holdTime < getDelay()) {
             return;
@@ -99,16 +139,17 @@ void update(
         }
 
         state.autoStarted = true;
-        state.phase = PERIOD;
+        state.phase = getPeriod();
     }
 
+    // Count time for the automatic click cycle.
     state.phase += static_cast<double>(dt);
 
     // Press jump.
-    if (!state.down && state.phase >= PERIOD) {
-        state.phase -= PERIOD;
+    if (!state.down && state.phase >= getPeriod()) {
+        state.phase -= getPeriod();
 
-        if (state.phase > PERIOD) {
+        if (state.phase > getPeriod()) {
             state.phase = 0.0;
         }
 
@@ -116,7 +157,7 @@ void update(
     }
 
     // Release jump.
-    else if (state.down && state.phase >= PRESS_TIME) {
+    else if (state.down && state.phase >= getPressTime()) {
         inject(layer, false);
     }
 }
@@ -128,6 +169,7 @@ class ACHud : public CCLayer {
 protected:
     CCLabelBMFont* m_label = nullptr;
     CCLabelBMFont* m_delayLabel = nullptr;
+    CCLabelBMFont* m_cpsLabel = nullptr;
 
 public:
     static ACHud* create() {
@@ -150,7 +192,7 @@ public:
         auto winSize =
             CCDirector::sharedDirector()->getWinSize();
 
-        // ON/OFF button label.
+        // ON/OFF button.
         m_label = CCLabelBMFont::create(
             "AC: ON",
             "bigFont.fnt"
@@ -168,7 +210,7 @@ public:
             menu_selector(ACHud::onToggle)
         );
 
-        // Delay button label.
+        // Delay button.
         m_delayLabel = CCLabelBMFont::create(
             "150 ms",
             "bigFont.fnt"
@@ -186,10 +228,29 @@ public:
             menu_selector(ACHud::onDelay)
         );
 
-        // Put both buttons in the top-right corner.
+        // CPS button.
+        m_cpsLabel = CCLabelBMFont::create(
+            "10 CPS",
+            "bigFont.fnt"
+        );
+
+        if (!m_cpsLabel) {
+            return false;
+        }
+
+        m_cpsLabel->setScale(0.45f);
+
+        auto cpsItem = CCMenuItemSpriteExtra::create(
+            m_cpsLabel,
+            this,
+            menu_selector(ACHud::onCps)
+        );
+
+        // Position all three buttons.
         auto menu = CCMenu::create(
             acItem,
             delayItem,
+            cpsItem,
             nullptr
         );
 
@@ -201,7 +262,12 @@ public:
         });
 
         delayItem->setPosition({
-            winSize.width - 140.f,
+            winSize.width - 145.f,
+            winSize.height - 45.f
+        });
+
+        cpsItem->setPosition({
+            winSize.width - 240.f,
             winSize.height - 45.f
         });
 
@@ -222,23 +288,33 @@ public:
         }
 
         if (m_delayLabel) {
-            int milliseconds = static_cast<int>(
-                ac::getDelay() * 1000.0
-            );
-
             char text[32];
 
-            snprintf(
+            std::snprintf(
                 text,
                 sizeof(text),
                 "%d ms",
-                milliseconds
+                ac::getDelayMs()
             );
 
             m_delayLabel->setString(text);
         }
+
+        if (m_cpsLabel) {
+            char text[32];
+
+            std::snprintf(
+                text,
+                sizeof(text),
+                "%d CPS",
+                ac::getCps()
+            );
+
+            m_cpsLabel->setString(text);
+        }
     }
 
+    // Toggle autoclicker.
     void onToggle(CCObject*) {
         auto& state = ac::getState();
 
@@ -255,6 +331,7 @@ public:
         updateLabels();
     }
 
+    // Cycle delay.
     void onDelay(CCObject*) {
         auto& state = ac::getState();
 
@@ -262,6 +339,19 @@ public:
 
         if (state.delayIndex >= ac::DELAY_COUNT) {
             state.delayIndex = 0;
+        }
+
+        updateLabels();
+    }
+
+    // Cycle CPS.
+    void onCps(CCObject*) {
+        auto& state = ac::getState();
+
+        state.cpsIndex++;
+
+        if (state.cpsIndex >= ac::CPS_COUNT) {
+            state.cpsIndex = 0;
         }
 
         updateLabels();
@@ -286,7 +376,7 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
 
         auto* playLayer = PlayLayer::get();
 
-        // Only intercept touches in the active Ball level.
+        // Only intercept touches in Ball mode.
         if (!playLayer ||
             static_cast<GJBaseGameLayer*>(playLayer) !=
             static_cast<GJBaseGameLayer*>(this) ||
@@ -301,6 +391,7 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
         if (down) {
             state.holding = true;
             state.autoStarted = false;
+            state.dashPaused = false;
             state.holdTime = 0.0;
             state.phase = 0.0;
             state.down = true;
@@ -319,6 +410,7 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
 
                 state.down = false;
                 state.holding = false;
+                state.dashPaused = false;
                 state.holdTime = 0.0;
                 state.phase = 0.0;
             }
@@ -358,6 +450,7 @@ class $modify(ACPlayLayer, PlayLayer) {
         state.down = false;
         state.injecting = false;
         state.autoStarted = false;
+        state.dashPaused = false;
         state.phase = 0.0;
         state.holdTime = 0.0;
 
