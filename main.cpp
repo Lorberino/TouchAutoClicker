@@ -40,6 +40,7 @@ struct State {
 
     double phase = 0.0;
     double holdTime = 0.0;
+    double pressTimeElapsed = 0.0;
 };
 
 State& getState() {
@@ -89,6 +90,7 @@ void stop(GJBaseGameLayer* layer) {
     state.dashPaused = false;
     state.phase = 0.0;
     state.holdTime = 0.0;
+    state.pressTimeElapsed = 0.0;
 }
 
 void update(
@@ -108,13 +110,13 @@ void update(
         return;
     }
 
-    // Pause automatic clicking during dash orbs.
+    // Pause during dash orbs.
     if (player->m_isDashing) {
         state.dashPaused = true;
         return;
     }
 
-    // Resume after the dash has ended.
+    // Resume after dash.
     if (state.dashPaused) {
         state.dashPaused = false;
 
@@ -123,10 +125,11 @@ void update(
         }
 
         state.phase = 0.0;
+        state.pressTimeElapsed = 0.0;
         return;
     }
 
-    // Wait for the selected starting delay.
+    // Wait for the starting delay.
     if (!state.autoStarted) {
         state.holdTime += static_cast<double>(dt);
 
@@ -134,32 +137,37 @@ void update(
             return;
         }
 
-        // Release the original physical press.
+        // Release original physical press.
         if (state.down) {
             inject(layer, false);
         }
 
         state.autoStarted = true;
+
+        // Start first automatic click after the delay.
         state.phase = getPeriod();
+        state.pressTimeElapsed = 0.0;
     }
 
-    // Count time for the automatic click cycle.
+    // Independent click interval timer.
     state.phase += static_cast<double>(dt);
 
-    // Press jump.
+    // Start a new click at the selected CPS interval.
     if (!state.down && state.phase >= getPeriod()) {
         state.phase -= getPeriod();
 
-        if (state.phase > getPeriod()) {
-            state.phase = 0.0;
-        }
-
         inject(layer, true);
+        state.pressTimeElapsed = 0.0;
     }
 
-    // Release jump.
-    else if (state.down && state.phase >= getPressTime()) {
-        inject(layer, false);
+    // Independent button press duration timer.
+    if (state.down) {
+        state.pressTimeElapsed += static_cast<double>(dt);
+
+        if (state.pressTimeElapsed >= getPressTime()) {
+            inject(layer, false);
+            state.pressTimeElapsed = 0.0;
+        }
     }
 }
 
@@ -395,9 +403,10 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
             state.dashPaused = false;
             state.holdTime = 0.0;
             state.phase = 0.0;
+            state.pressTimeElapsed = 0.0;
             state.down = true;
 
-            // Register the original normal jump.
+            // Register original normal jump.
             GJBaseGameLayer::handleButton(
                 true, button, isPlayer1
             );
@@ -414,6 +423,7 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
                 state.dashPaused = false;
                 state.holdTime = 0.0;
                 state.phase = 0.0;
+                state.pressTimeElapsed = 0.0;
             }
             else {
                 // Long hold: stop autoclicking.
@@ -454,6 +464,7 @@ class $modify(ACPlayLayer, PlayLayer) {
         state.dashPaused = false;
         state.phase = 0.0;
         state.holdTime = 0.0;
+        state.pressTimeElapsed = 0.0;
 
         auto hud = ACHud::create();
 
