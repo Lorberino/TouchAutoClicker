@@ -11,7 +11,16 @@ namespace ac {
 constexpr double CPS = 10.0;
 constexpr double PERIOD = 1.0 / CPS;
 constexpr double PRESS_TIME = PERIOD * 0.5;
-constexpr double START_DELAY = 0.15;
+
+constexpr double DELAYS[] = {
+    0.15,
+    0.20,
+    0.25,
+    0.30,
+    0.35
+};
+
+constexpr int DELAY_COUNT = 5;
 
 struct State {
     bool enabled = true;
@@ -20,6 +29,8 @@ struct State {
     bool injecting = false;
     bool autoStarted = false;
 
+    int delayIndex = 0;
+
     double phase = 0.0;
     double holdTime = 0.0;
 };
@@ -27,6 +38,11 @@ struct State {
 State& getState() {
     static State state;
     return state;
+}
+
+double getDelay() {
+    auto& state = getState();
+    return DELAYS[state.delayIndex];
 }
 
 void inject(GJBaseGameLayer* layer, bool pressed) {
@@ -52,28 +68,32 @@ void stop(GJBaseGameLayer* layer) {
     state.holdTime = 0.0;
 }
 
-void update(GJBaseGameLayer* layer, PlayerObject* player, float dt) {
+void update(
+    GJBaseGameLayer* layer,
+    PlayerObject* player,
+    float dt
+) {
     auto& state = getState();
 
     if (!state.enabled || !state.holding) {
         return;
     }
 
-    // Stop if the player leaves Ball mode.
+    // Only activate in Ball mode.
     if (!player || !player->m_isBall) {
         stop(layer);
         return;
     }
 
-    // Wait before starting automatic clicks.
+    // Wait for the selected delay.
     if (!state.autoStarted) {
         state.holdTime += dt;
 
-        if (state.holdTime < START_DELAY) {
+        if (state.holdTime < getDelay()) {
             return;
         }
 
-        // Release the initial physical press.
+        // Release the original physical press.
         if (state.down) {
             inject(layer, false);
         }
@@ -84,7 +104,7 @@ void update(GJBaseGameLayer* layer, PlayerObject* player, float dt) {
 
     state.phase += static_cast<double>(dt);
 
-    // Start the next automatic jump.
+    // Press jump.
     if (!state.down && state.phase >= PERIOD) {
         state.phase -= PERIOD;
 
@@ -94,7 +114,8 @@ void update(GJBaseGameLayer* layer, PlayerObject* player, float dt) {
 
         inject(layer, true);
     }
-    // Release the automatic jump.
+
+    // Release jump.
     else if (state.down && state.phase >= PRESS_TIME) {
         inject(layer, false);
     }
@@ -102,10 +123,11 @@ void update(GJBaseGameLayer* layer, PlayerObject* player, float dt) {
 
 }
 
-// Floating ON/OFF button.
+// Floating control buttons.
 class ACHud : public CCLayer {
 protected:
     CCLabelBMFont* m_label = nullptr;
+    CCLabelBMFont* m_delayLabel = nullptr;
 
 public:
     static ACHud* create() {
@@ -125,8 +147,10 @@ public:
             return false;
         }
 
-        auto winSize = CCDirector::sharedDirector()->getWinSize();
+        auto winSize =
+            CCDirector::sharedDirector()->getWinSize();
 
+        // ON/OFF button label.
         m_label = CCLabelBMFont::create(
             "AC: ON",
             "bigFont.fnt"
@@ -138,34 +162,81 @@ public:
 
         m_label->setScale(0.45f);
 
-        auto item = CCMenuItemSpriteExtra::create(
+        auto acItem = CCMenuItemSpriteExtra::create(
             m_label,
             this,
             menu_selector(ACHud::onToggle)
         );
 
-        auto menu = CCMenu::create(item, nullptr);
+        // Delay button label.
+        m_delayLabel = CCLabelBMFont::create(
+            "150 ms",
+            "bigFont.fnt"
+        );
+
+        if (!m_delayLabel) {
+            return false;
+        }
+
+        m_delayLabel->setScale(0.45f);
+
+        auto delayItem = CCMenuItemSpriteExtra::create(
+            m_delayLabel,
+            this,
+            menu_selector(ACHud::onDelay)
+        );
+
+        // Put both buttons in the top-right corner.
+        auto menu = CCMenu::create(
+            acItem,
+            delayItem,
+            nullptr
+        );
+
         menu->setPosition({0, 0});
 
-        item->setPosition({
+        acItem->setPosition({
             winSize.width - 48.f,
             winSize.height - 45.f
         });
 
+        delayItem->setPosition({
+            winSize.width - 140.f,
+            winSize.height - 45.f
+        });
+
         this->addChild(menu);
-        updateLabel();
+
+        updateLabels();
 
         return true;
     }
 
-    void updateLabel() {
-        if (!m_label) {
-            return;
+    void updateLabels() {
+        auto& state = ac::getState();
+
+        if (m_label) {
+            m_label->setString(
+                state.enabled ? "AC: ON" : "AC: OFF"
+            );
         }
 
-        m_label->setString(
-            ac::getState().enabled ? "AC: ON" : "AC: OFF"
-        );
+        if (m_delayLabel) {
+            int milliseconds = static_cast<int>(
+                ac::getDelay() * 1000.0
+            );
+
+            char text[32];
+
+            snprintf(
+                text,
+                sizeof(text),
+                "%d ms",
+                milliseconds
+            );
+
+            m_delayLabel->setString(text);
+        }
     }
 
     void onToggle(CCObject*) {
@@ -181,7 +252,19 @@ public:
             }
         }
 
-        updateLabel();
+        updateLabels();
+    }
+
+    void onDelay(CCObject*) {
+        auto& state = ac::getState();
+
+        state.delayIndex++;
+
+        if (state.delayIndex >= ac::DELAY_COUNT) {
+            state.delayIndex = 0;
+        }
+
+        updateLabels();
     }
 };
 
@@ -203,7 +286,7 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
 
         auto* playLayer = PlayLayer::get();
 
-        // Only intercept touches in the active level.
+        // Only intercept touches in the active Ball level.
         if (!playLayer ||
             static_cast<GJBaseGameLayer*>(playLayer) !=
             static_cast<GJBaseGameLayer*>(this) ||
@@ -222,7 +305,7 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
             state.phase = 0.0;
             state.down = true;
 
-            // Allow the initial normal jump.
+            // Register the original normal jump.
             GJBaseGameLayer::handleButton(
                 true, button, isPlayer1
             );
