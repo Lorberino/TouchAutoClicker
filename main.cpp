@@ -9,20 +9,21 @@ using namespace geode::prelude;
 
 namespace ac {
 
-// CPS options: 6, 7, 8, 9, 10, 11
+// CPS options: 5 to 11
 constexpr int CPS_VALUES[] = {
-    6, 7, 8, 9, 10, 11
+    5, 6, 7, 8, 9, 10, 11
 };
 
-constexpr int CPS_COUNT = 6;
+constexpr int CPS_COUNT = 7;
 
-// Delay options: 150 ms to 700 ms
+// Delay options: 150 ms to 1000 ms
 constexpr int DELAY_VALUES[] = {
     150, 200, 250, 300, 350, 400,
-    450, 500, 550, 600, 650, 700
+    450, 500, 550, 600, 650, 700,
+    750, 800, 850, 900, 950, 1000
 };
 
-constexpr int DELAY_COUNT = 12;
+constexpr int DELAY_COUNT = 18;
 
 constexpr double PRESS_RATIO = 0.5;
 
@@ -34,7 +35,7 @@ struct State {
     bool autoStarted = false;
     bool dashPaused = false;
 
-    int cpsIndex = 4;    // Default: 10 CPS
+    int cpsIndex = 5;    // Default: 10 CPS
     int delayIndex = 0;  // Default: 150 ms
 
     double phase = 0.0;
