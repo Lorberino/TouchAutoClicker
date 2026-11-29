@@ -52,13 +52,20 @@ void stop(GJBaseGameLayer* layer) {
     state.holdTime = 0.0;
 }
 
-void update(GJBaseGameLayer* layer, float dt) {
+void update(GJBaseGameLayer* layer, PlayerObject* player, float dt) {
     auto& state = getState();
 
     if (!state.enabled || !state.holding) {
         return;
     }
 
+    // Stop if the player leaves Ball mode.
+    if (!player || !player->m_isBall) {
+        stop(layer);
+        return;
+    }
+
+    // Wait before starting automatic clicks.
     if (!state.autoStarted) {
         state.holdTime += dt;
 
@@ -66,6 +73,7 @@ void update(GJBaseGameLayer* layer, float dt) {
             return;
         }
 
+        // Release the initial physical press.
         if (state.down) {
             inject(layer, false);
         }
@@ -76,6 +84,7 @@ void update(GJBaseGameLayer* layer, float dt) {
 
     state.phase += static_cast<double>(dt);
 
+    // Start the next automatic jump.
     if (!state.down && state.phase >= PERIOD) {
         state.phase -= PERIOD;
 
@@ -85,6 +94,7 @@ void update(GJBaseGameLayer* layer, float dt) {
 
         inject(layer, true);
     }
+    // Release the automatic jump.
     else if (state.down && state.phase >= PRESS_TIME) {
         inject(layer, false);
     }
@@ -180,6 +190,7 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         auto& state = ac::getState();
 
+        // Allow generated clicks through.
         if (state.injecting ||
             !state.enabled ||
             button != 1 ||
@@ -192,9 +203,12 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
 
         auto* playLayer = PlayLayer::get();
 
+        // Only intercept touches in the active level.
         if (!playLayer ||
             static_cast<GJBaseGameLayer*>(playLayer) !=
-            static_cast<GJBaseGameLayer*>(this)) {
+            static_cast<GJBaseGameLayer*>(this) ||
+            !playLayer->m_player1 ||
+            !playLayer->m_player1->m_isBall) {
 
             return GJBaseGameLayer::handleButton(
                 down, button, isPlayer1
@@ -241,14 +255,14 @@ class $modify(ACPlayer, PlayerObject) {
         if (playLayer &&
             this == playLayer->m_player1) {
 
-            ac::update(playLayer, dt);
+            ac::update(playLayer, this, dt);
         }
 
         PlayerObject::update(dt);
     }
 };
 
-// Initialize the HUD for each level.
+// Initialize for every level.
 class $modify(ACPlayLayer, PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) {
