@@ -11,12 +11,17 @@ namespace ac {
 constexpr double CPS = 10.0;
 constexpr double PERIOD = 1.0 / CPS;
 constexpr double PRESS_TIME = PERIOD * 0.5;
+constexpr double START_DELAY = 0.15;
 
 struct State {
+    bool enabled = true;
     bool holding = false;
     bool down = false;
     bool injecting = false;
+    bool autoStarted = false;
+
     double phase = 0.0;
+    double holdTime = 0.0;
 };
 
 State& getState() {
@@ -37,19 +42,36 @@ void inject(GJBaseGameLayer* layer, bool pressed) {
 void stop(GJBaseGameLayer* layer) {
     auto& state = getState();
 
-    state.holding = false;
-    state.phase = 0.0;
-
     if (state.down) {
         inject(layer, false);
     }
+
+    state.holding = false;
+    state.autoStarted = false;
+    state.phase = 0.0;
+    state.holdTime = 0.0;
 }
 
 void update(GJBaseGameLayer* layer, float dt) {
     auto& state = getState();
 
-    if (!state.holding) {
+    if (!state.enabled || !state.holding) {
         return;
+    }
+
+    if (!state.autoStarted) {
+        state.holdTime += dt;
+
+        if (state.holdTime < START_DELAY) {
+            return;
+        }
+
+        if (state.down) {
+            inject(layer, false);
+        }
+
+        state.autoStarted = true;
+        state.phase = PERIOD;
     }
 
     state.phase += static_cast<double>(dt);
@@ -70,56 +92,148 @@ void update(GJBaseGameLayer* layer, float dt) {
 
 }
 
+// Floating ON/OFF button.
+class ACHud : public CCLayer {
+protected:
+    CCLabelBMFont* m_label = nullptr;
+
+public:
+    static ACHud* create() {
+        auto ret = new ACHud();
+
+        if (ret && ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+
+        CC_SAFE_DELETE(ret);
+        return nullptr;
+    }
+
+    bool init() {
+        if (!CCLayer::init()) {
+            return false;
+        }
+
+        auto winSize = CCDirector::sharedDirector()->getWinSize();
+
+        m_label = CCLabelBMFont::create(
+            "AC: ON",
+            "bigFont.fnt"
+        );
+
+        if (!m_label) {
+            return false;
+        }
+
+        m_label->setScale(0.45f);
+
+        auto item = CCMenuItemSpriteExtra::create(
+            m_label,
+            this,
+            menu_selector(ACHud::onToggle)
+        );
+
+        auto menu = CCMenu::create(item, nullptr);
+        menu->setPosition({0, 0});
+
+        item->setPosition({
+            winSize.width - 48.f,
+            winSize.height - 45.f
+        });
+
+        this->addChild(menu);
+        updateLabel();
+
+        return true;
+    }
+
+    void updateLabel() {
+        if (!m_label) {
+            return;
+        }
+
+        m_label->setString(
+            ac::getState().enabled ? "AC: ON" : "AC: OFF"
+        );
+    }
+
+    void onToggle(CCObject*) {
+        auto& state = ac::getState();
+
+        state.enabled = !state.enabled;
+
+        if (!state.enabled) {
+            auto* layer = PlayLayer::get();
+
+            if (layer) {
+                ac::stop(layer);
+            }
+        }
+
+        updateLabel();
+    }
+};
+
 // Detect physical finger presses and releases.
 class $modify(ACGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         auto& state = ac::getState();
 
-        // Allow automatically generated clicks through.
-        if (state.injecting) {
-            GJBaseGameLayer::handleButton(
-                down, button, isPlayer1
-            );
-            return;
-        }
+        if (state.injecting ||
+            !state.enabled ||
+            button != 1 ||
+            !isPlayer1) {
 
-        // Only intercept the normal jump button.
-        if (button != 1 || !isPlayer1) {
-            GJBaseGameLayer::handleButton(
+            return GJBaseGameLayer::handleButton(
                 down, button, isPlayer1
             );
-            return;
         }
 
         auto* playLayer = PlayLayer::get();
 
-        // Only work during an actual level.
         if (!playLayer ||
             static_cast<GJBaseGameLayer*>(playLayer) !=
             static_cast<GJBaseGameLayer*>(this)) {
 
-            GJBaseGameLayer::handleButton(
+            return GJBaseGameLayer::handleButton(
                 down, button, isPlayer1
             );
-            return;
         }
 
         if (down) {
-            // Finger touched the screen.
             state.holding = true;
-            state.phase = ac::PERIOD;
+            state.autoStarted = false;
+            state.holdTime = 0.0;
+            state.phase = 0.0;
+            state.down = true;
+
+            // Allow the initial normal jump.
+            GJBaseGameLayer::handleButton(
+                true, button, isPlayer1
+            );
         }
         else {
-            // Finger lifted: stop immediately.
-            ac::stop(playLayer);
-        }
+            if (!state.autoStarted) {
+                // Short tap: normal jump.
+                GJBaseGameLayer::handleButton(
+                    false, button, isPlayer1
+                );
 
-        // Do not pass physical touches to the game.
-        // Our automatic clicks replace them.
+                state.down = false;
+                state.holding = false;
+                state.holdTime = 0.0;
+                state.phase = 0.0;
+            }
+            else {
+                // Long hold: stop autoclicking.
+                ac::stop(playLayer);
+            }
+        }
     }
 };
 
-// Run the automatic clicking during player updates.
+// Run autoclicking during player updates.
 class $modify(ACPlayer, PlayerObject) {
     void update(float dt) {
         auto* playLayer = PlayLayer::get();
@@ -134,7 +248,7 @@ class $modify(ACPlayer, PlayerObject) {
     }
 };
 
-// Initialize the mod for each level.
+// Initialize the HUD for each level.
 class $modify(ACPlayLayer, PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) {
@@ -146,7 +260,15 @@ class $modify(ACPlayLayer, PlayLayer) {
         state.holding = false;
         state.down = false;
         state.injecting = false;
+        state.autoStarted = false;
         state.phase = 0.0;
+        state.holdTime = 0.0;
+
+        auto hud = ACHud::create();
+
+        if (hud) {
+            this->addChild(hud, 1000);
+        }
 
         return true;
     }
