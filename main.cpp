@@ -3,66 +3,29 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayerObject.hpp>
-#include <cstdio>
 
 using namespace geode::prelude;
 
 namespace ac {
 
-constexpr int CPS_VALUES[] = {
-    5, 6, 7, 8, 9, 10, 11
-};
-
-constexpr int CPS_COUNT = 7;
-
-constexpr int DELAY_VALUES[] = {
-    150, 200, 250, 300, 350, 400,
-    450, 500, 550, 600, 650, 700,
-    750, 800, 850, 900, 950, 1000
-};
-
-constexpr int DELAY_COUNT = 18;
-
-constexpr double PRESS_RATIO = 0.5;
+constexpr double CPS = 7.0;
+constexpr double DELAY = 0.340;
+constexpr double PERIOD = 1.0 / CPS;
+constexpr double PRESS_TIME = PERIOD / 2.0;
 
 struct State {
     bool enabled = true;
     bool holding = false;
+    bool autoStarted = false;
     bool down = false;
     bool injecting = false;
-    bool autoStarted = false;
 
-    int cpsIndex = 5;
-    int delayIndex = 0;
-
-    double holdTime = 0.0;
-    double timeSincePress = 0.0;
-    double pressElapsed = 0.0;
+    double elapsed = 0.0;
 };
 
 State& getState() {
     static State state;
     return state;
-}
-
-int getCps() {
-    return CPS_VALUES[getState().cpsIndex];
-}
-
-int getDelayMs() {
-    return DELAY_VALUES[getState().delayIndex];
-}
-
-double getPeriod() {
-    return 1.0 / static_cast<double>(getCps());
-}
-
-double getPressTime() {
-    return getPeriod() * PRESS_RATIO;
-}
-
-double getDelay() {
-    return static_cast<double>(getDelayMs()) / 1000.0;
 }
 
 void inject(GJBaseGameLayer* layer, bool pressed) {
@@ -75,7 +38,7 @@ void inject(GJBaseGameLayer* layer, bool pressed) {
     state.down = pressed;
 }
 
-void reset(GJBaseGameLayer* layer) {
+void stop(GJBaseGameLayer* layer) {
     auto& state = getState();
 
     if (state.down && layer) {
@@ -84,9 +47,7 @@ void reset(GJBaseGameLayer* layer) {
 
     state.holding = false;
     state.autoStarted = false;
-    state.holdTime = 0.0;
-    state.timeSincePress = 0.0;
-    state.pressElapsed = 0.0;
+    state.elapsed = 0.0;
 }
 
 void update(
@@ -100,62 +61,48 @@ void update(
         return;
     }
 
-    // Only operate in Ball mode.
     if (!player || !player->m_isBall) {
-        reset(layer);
+        stop(layer);
         return;
     }
 
-    const double delta = static_cast<double>(dt);
+    state.elapsed += static_cast<double>(dt);
 
-    // Wait for the selected starting delay.
+    // Wait 340 ms before starting.
     if (!state.autoStarted) {
-        state.holdTime += delta;
-
-        if (state.holdTime < getDelay()) {
+        if (state.elapsed < DELAY) {
             return;
         }
 
         state.autoStarted = true;
+        state.elapsed -= DELAY;
 
-        // Start the first click immediately after the delay.
-        state.timeSincePress = 0.0;
-        state.pressElapsed = 0.0;
-
+        // Start the first click.
         inject(layer, true);
         return;
     }
 
-    // Track time since the last automatic press.
-    state.timeSincePress += delta;
-
-    // Track how long the current press has been held.
+    // One timer controls both press and release.
     if (state.down) {
-        state.pressElapsed += delta;
-
-        if (state.pressElapsed >= getPressTime()) {
+        if (state.elapsed >= PRESS_TIME) {
+            state.elapsed -= PRESS_TIME;
             inject(layer, false);
-            state.pressElapsed = 0.0;
         }
     }
-
-    // Start the next click at the selected CPS interval.
-    else if (state.timeSincePress >= getPeriod()) {
-        state.timeSincePress -= getPeriod();
-
-        inject(layer, true);
-        state.pressElapsed = 0.0;
+    else {
+        if (state.elapsed >= PERIOD - PRESS_TIME) {
+            state.elapsed -= (PERIOD - PRESS_TIME);
+            inject(layer, true);
+        }
     }
 }
 
 }
 
-// Floating control buttons.
+// One floating ON/OFF button.
 class ACHud : public CCLayer {
 protected:
     CCLabelBMFont* m_label = nullptr;
-    CCLabelBMFont* m_delayLabel = nullptr;
-    CCLabelBMFont* m_cpsLabel = nullptr;
 
 public:
     static ACHud* create() {
@@ -183,111 +130,29 @@ public:
             "bigFont.fnt"
         );
 
-        if (!m_label) return false;
+        if (!m_label) {
+            return false;
+        }
 
         m_label->setScale(0.45f);
 
-        auto acItem = CCMenuItemSpriteExtra::create(
+        auto item = CCMenuItemSpriteExtra::create(
             m_label,
             this,
             menu_selector(ACHud::onToggle)
         );
 
-        m_delayLabel = CCLabelBMFont::create(
-            "150 ms",
-            "bigFont.fnt"
-        );
-
-        if (!m_delayLabel) return false;
-
-        m_delayLabel->setScale(0.45f);
-
-        auto delayItem = CCMenuItemSpriteExtra::create(
-            m_delayLabel,
-            this,
-            menu_selector(ACHud::onDelay)
-        );
-
-        m_cpsLabel = CCLabelBMFont::create(
-            "10 CPS",
-            "bigFont.fnt"
-        );
-
-        if (!m_cpsLabel) return false;
-
-        m_cpsLabel->setScale(0.45f);
-
-        auto cpsItem = CCMenuItemSpriteExtra::create(
-            m_cpsLabel,
-            this,
-            menu_selector(ACHud::onCps)
-        );
-
-        auto menu = CCMenu::create(
-            acItem,
-            delayItem,
-            cpsItem,
-            nullptr
-        );
-
+        auto menu = CCMenu::create(item, nullptr);
         menu->setPosition({0, 0});
 
-        acItem->setPosition({
-            winSize.width - 48.f,
-            winSize.height - 45.f
-        });
-
-        delayItem->setPosition({
-            winSize.width - 145.f,
-            winSize.height - 45.f
-        });
-
-        cpsItem->setPosition({
-            winSize.width - 240.f,
+        item->setPosition({
+            winSize.width - 55.f,
             winSize.height - 45.f
         });
 
         this->addChild(menu);
 
-        updateLabels();
-
         return true;
-    }
-
-    void updateLabels() {
-        auto& state = ac::getState();
-
-        if (m_label) {
-            m_label->setString(
-                state.enabled ? "AC: ON" : "AC: OFF"
-            );
-        }
-
-        if (m_delayLabel) {
-            char text[32];
-
-            std::snprintf(
-                text,
-                sizeof(text),
-                "%d ms",
-                ac::getDelayMs()
-            );
-
-            m_delayLabel->setString(text);
-        }
-
-        if (m_cpsLabel) {
-            char text[32];
-
-            std::snprintf(
-                text,
-                sizeof(text),
-                "%d CPS",
-                ac::getCps()
-            );
-
-            m_cpsLabel->setString(text);
-        }
     }
 
     void onToggle(CCObject*) {
@@ -296,38 +161,18 @@ public:
         state.enabled = !state.enabled;
 
         if (!state.enabled) {
-            ac::reset(PlayLayer::get());
+            ac::stop(PlayLayer::get());
         }
 
-        updateLabels();
-    }
-
-    void onDelay(CCObject*) {
-        auto& state = ac::getState();
-
-        state.delayIndex++;
-
-        if (state.delayIndex >= ac::DELAY_COUNT) {
-            state.delayIndex = 0;
+        if (m_label) {
+            m_label->setString(
+                state.enabled ? "AC: ON" : "AC: OFF"
+            );
         }
-
-        updateLabels();
-    }
-
-    void onCps(CCObject*) {
-        auto& state = ac::getState();
-
-        state.cpsIndex++;
-
-        if (state.cpsIndex >= ac::CPS_COUNT) {
-            state.cpsIndex = 0;
-        }
-
-        updateLabels();
     }
 };
 
-// Intercept physical finger presses and releases.
+// Intercept physical input.
 class $modify(ACGameLayer, GJBaseGameLayer) {
     void handleButton(bool down, int button, bool isPlayer1) {
         auto& state = ac::getState();
@@ -344,7 +189,6 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
 
         auto* playLayer = PlayLayer::get();
 
-        // Only intercept the actual PlayLayer in Ball mode.
         if (!playLayer ||
             static_cast<GJBaseGameLayer*>(playLayer) !=
             static_cast<GJBaseGameLayer*>(this) ||
@@ -356,28 +200,25 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
             );
         }
 
-        // Physical press: start the hold timer.
         if (down) {
             if (!state.holding) {
                 state.holding = true;
                 state.autoStarted = false;
-                state.holdTime = 0.0;
-                state.timeSincePress = 0.0;
-                state.pressElapsed = 0.0;
+                state.elapsed = 0.0;
             }
 
-            // Do not pass the physical press to the game.
+            // Physical press is intercepted.
             return;
         }
 
-        // Physical release: stop immediately.
+        // Physical release stops everything.
         if (state.holding) {
-            ac::reset(playLayer);
+            ac::stop(playLayer);
         }
     }
 };
 
-// Run the scheduler during player updates.
+// Run the click scheduler.
 class $modify(ACPlayer, PlayerObject) {
     void update(float dt) {
         auto* playLayer = PlayLayer::get();
@@ -392,7 +233,7 @@ class $modify(ACPlayer, PlayerObject) {
     }
 };
 
-// Initialize for every level.
+// Initialize each level.
 class $modify(ACPlayLayer, PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) {
@@ -402,12 +243,10 @@ class $modify(ACPlayLayer, PlayLayer) {
         auto& state = ac::getState();
 
         state.holding = false;
+        state.autoStarted = false;
         state.down = false;
         state.injecting = false;
-        state.autoStarted = false;
-        state.holdTime = 0.0;
-        state.timeSincePress = 0.0;
-        state.pressElapsed = 0.0;
+        state.elapsed = 0.0;
 
         auto hud = ACHud::create();
 
