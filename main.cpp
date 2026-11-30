@@ -2,6 +2,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <chrono>
+#include <cmath>
 
 using namespace geode::prelude;
 
@@ -11,8 +12,9 @@ using Clock = std::chrono::steady_clock;
 using TP = Clock::time_point;
 
 constexpr double CPS = 7.0;
-constexpr double DELAY = 0.340;
-constexpr double HALF = 0.5 / CPS;   // seconds per press / release phase
+constexpr double DELAY = 0.230;          // seconds held before spam starts
+constexpr double CPS_FIX = 2.0;          // calibration: raise/lower to hit 7 CPS
+constexpr double HALF = 0.5 / (CPS * CPS_FIX);
 
 struct State {
     bool enabled = true;
@@ -78,10 +80,13 @@ void tick(GJBaseGameLayer* layer) {
         return;
     }
 
-    // At most one toggle per frame, scheduled from "now" so no catch-up bursts.
+    // At most one toggle per frame, scheduled from the previous toggle
+    // so frame quantization doesn't slow the average rate.
     if (now >= s.nextToggle) {
         inject(layer, !s.down);
-        s.nextToggle = after(now, HALF);
+        s.nextToggle = after(s.nextToggle, HALF);
+        // Fell far behind (lag spike): resync instead of bursting.
+        if (s.nextToggle < now) s.nextToggle = after(now, HALF);
     }
 }
 
