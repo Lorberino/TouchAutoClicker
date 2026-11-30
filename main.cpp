@@ -12,7 +12,7 @@ using Clock = std::chrono::steady_clock;
 using TP = Clock::time_point;
 
 constexpr double CPS = 7.0;
-constexpr double DELAY = 0.230;          // seconds held before spam starts
+constexpr double DELAY = 0.150;          // seconds held before spam starts
 constexpr double CPS_FIX = 2.0;          // calibration: raise/lower to hit 7 CPS
 constexpr double HALF = 0.5 / (CPS * CPS_FIX);
 
