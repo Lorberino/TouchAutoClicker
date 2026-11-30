@@ -1,81 +1,87 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
-#include <Geode/modify/PlayerObject.hpp>
+#include <chrono>
 
 using namespace geode::prelude;
 
 namespace ac {
 
+using Clock = std::chrono::steady_clock;
+using TP = Clock::time_point;
+
 constexpr double CPS = 7.0;
 constexpr double DELAY = 0.340;
-constexpr double PERIOD = 1.0 / CPS;
-constexpr double PRESS_TIME = PERIOD / 2.0;
+constexpr double HALF = 0.5 / CPS;   // seconds per press / release phase
 
 struct State {
     bool enabled = true;
-    bool physical = false;   // player is physically holding
-    bool spamming = false;   // delay finished, we're controlling input
-    bool down = false;       // what the game currently thinks
+    bool physical = false;   // finger is down
+    bool spamming = false;   // delay finished
+    bool down = false;       // what the game thinks
     bool injecting = false;
-    double elapsed = 0.0;
+    TP pressedAt{};
+    TP nextToggle{};
 };
 
 State& getState() {
-    static State state;
-    return state;
+    static State s;
+    return s;
+}
+
+double secs(TP a, TP b) {
+    return std::chrono::duration<double>(b - a).count();
+}
+
+TP after(TP t, double s) {
+    return t + std::chrono::duration_cast<Clock::duration>(
+        std::chrono::duration<double>(s)
+    );
 }
 
 void inject(GJBaseGameLayer* layer, bool pressed) {
-    auto& state = getState();
-    state.injecting = true;
+    auto& s = getState();
+    s.injecting = true;
     layer->handleButton(pressed, 1, true);
-    state.injecting = false;
-    state.down = pressed;
+    s.injecting = false;
+    s.down = pressed;
 }
 
 void reset() {
     auto& s = getState();
-    s.physical = false;
-    s.spamming = false;
-    s.down = false;
-    s.injecting = false;
-    s.elapsed = 0.0;
+    s.physical = s.spamming = s.down = s.injecting = false;
 }
 
-void update(GJBaseGameLayer* layer, PlayerObject* player, float dt) {
+// Called once per frame. Uses wall-clock time, not dt.
+void tick(GJBaseGameLayer* layer) {
     auto& s = getState();
-
     if (!s.enabled || !s.physical) return;
 
+    auto* player = layer->m_player1;
+    if (!player) return;
+
+    auto now = Clock::now();
+
     if (!player->m_isBall) {
-        // Left ball mode mid-hold: hand control back to the real hold.
+        // Left ball mode: restore a real hold.
         if (s.spamming && !s.down) inject(layer, true);
         s.spamming = false;
-        s.elapsed = 0.0;
+        s.pressedAt = now;   // delay restarts if we re-enter ball mode
         return;
     }
-
-    s.elapsed += static_cast<double>(dt);
 
     if (!s.spamming) {
-        if (s.elapsed < DELAY) return;
+        if (secs(s.pressedAt, now) < DELAY) return;
         s.spamming = true;
-        s.elapsed = 0.0;
-        inject(layer, false); // start the cycle with a release
+        inject(layer, false);
+        s.nextToggle = after(now, HALF);
         return;
     }
 
-    if (s.down) {
-        if (s.elapsed >= PRESS_TIME) {
-            s.elapsed -= PRESS_TIME;
-            inject(layer, false);
-        }
-    } else {
-        if (s.elapsed >= PERIOD - PRESS_TIME) {
-            s.elapsed -= (PERIOD - PRESS_TIME);
-            inject(layer, true);
-        }
+    // At most one toggle per frame, scheduled from "now" so no catch-up bursts.
+    if (now >= s.nextToggle) {
+        inject(layer, !s.down);
+        s.nextToggle = after(now, HALF);
     }
 }
 
@@ -116,7 +122,6 @@ public:
         menu->setPosition({0, 0});
         item->setPosition({winSize.width - 55.f, winSize.height - 45.f});
         this->addChild(menu);
-
         return true;
     }
 
@@ -127,64 +132,46 @@ public:
         if (!s.enabled) {
             if (auto pl = PlayLayer::get()) {
                 if (s.spamming && !s.down && s.physical) {
-                    ac::inject(pl, true); // keep a real hold going
+                    ac::inject(pl, true);
                 }
             }
             s.spamming = false;
-            s.elapsed = 0.0;
         }
 
-        if (m_label) {
-            m_label->setString(s.enabled ? "AC: ON" : "AC: OFF");
-        }
+        if (m_label) m_label->setString(s.enabled ? "AC: ON" : "AC: OFF");
     }
 };
 
-// Track physical input. Everything passes through to the game.
 class $modify(ACGameLayer, GJBaseGameLayer) {
+    // Track physical input; everything passes through to the game.
     void handleButton(bool down, int button, bool isPlayer1) {
         auto& s = ac::getState();
 
         if (!s.injecting && button == 1 && isPlayer1 &&
             static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) {
 
-            if (down) {
-                s.physical = true;
-                s.spamming = false;
-                s.elapsed = 0.0;
-                s.down = true;
-            } else {
-                s.physical = false;
-                s.spamming = false;
-                s.elapsed = 0.0;
-                s.down = false;
-            }
+            s.physical = down;
+            s.spamming = false;
+            s.down = down;
+            s.pressedAt = ac::Clock::now();
         }
 
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
     }
-};
 
-// Run the click scheduler.
-class $modify(ACPlayer, PlayerObject) {
     void update(float dt) {
-        auto* pl = PlayLayer::get();
-        if (pl && this == pl->m_player1) {
-            ac::update(pl, this, dt);
+        if (static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) {
+            ac::tick(this);
         }
-        PlayerObject::update(dt);
+        GJBaseGameLayer::update(dt);
     }
 };
 
 class $modify(ACPlayLayer, PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
-
         ac::reset();
-
-        if (auto hud = ACHud::create()) {
-            this->addChild(hud, 1000);
-        }
+        if (auto hud = ACHud::create()) this->addChild(hud, 1000);
         return true;
     }
 
