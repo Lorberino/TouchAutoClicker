@@ -3,51 +3,10 @@
   "gd": {
     "win": "2.2091",
     "android": "2.2091"
-	},
-	"version": "v1.0.0",
-	"id": "ai.touchautoclicker",
-	"name": "Touch Auto Clicker",
-	"developer": "lilWC",
-	"description": "Autoclicker with a single draggable ON/OFF button. Works with touch (Android) and mouse (PC).",
-	"settings": {
-		"cps": {
-			"type": "int",
-			"name": "Clicks per second",
-			"description": "How many clicks per second the autoclicker performs while it is ON.",
-			"default": 10,
-			"min": 1,
-			"max": 60,
-			"control": {
-				"slider": true
-			}
-		},
-		"duty": {
-			"type": "int",
-			"name": "Hold time (%)",
-			"description": "How long each click is held, as a percentage of the time between clicks.",
-			"default": 50,
-			"min": 5,
-			"max": 95,
-			"control": {
-				"slider": true
-			}
-		},
-		"hold-mode": {
-			"type": "bool",
-			"name": "Only click while holding",
-			"description": "OFF: while the button is ON it clicks by itself. ON: it only clicks while you hold the screen.",
-			"default": false
-		},
-		"button-opacity": {
-			"type": "int",
-			"name": "Button opacity (%)",
-			"description": "Opacity of the floating ON/OFF button.",
-			"default": 65,
-			"min": 10,
-			"max": 100,
-			"control": {
-				"slider": true
-			}
-		}
-	}
+  },
+  "version": "v1.0.0",
+  "id": "ai.touchautoclicker-ufo",
+  "name": "UFO Auto Clicker",
+  "developer": "lilWC",
+  "description": "Auto-spam clicks in UFO mode while you hold."
 }
