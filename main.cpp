@@ -11,7 +11,7 @@ namespace ac {
 using Clock = std::chrono::steady_clock;
 using TP = Clock::time_point;
 
-constexpr double CPS = 8.0;              // target clicks per second
+constexpr double CPS = 8.8;
 constexpr double DELAY = 0.150;          // seconds held before spam starts
 constexpr double CPS_FIX = 2.0;          // calibration: raise/lower to hit target CPS
 constexpr double HALF = 0.5 / (CPS * CPS_FIX);
@@ -125,7 +125,7 @@ public:
 
         auto menu = CCMenu::create(item, nullptr);
         menu->setPosition({0, 0});
-        // Moved up from (height - 45) so it sits above the ball AC button.
+        // Moved up from (height - 45) so it doesn't overlap the ball AC button.
         item->setPosition({winSize.width - 55.f, winSize.height - 22.f});
         this->addChild(menu);
         return true;
