@@ -1,4 +1,3 @@
-
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -13,15 +12,15 @@ using Clock = std::chrono::steady_clock;
 using TP = Clock::time_point;
 
 constexpr double CPS = 8.8;
-constexpr double DELAY = 0.150;
-constexpr double CPS_FIX = 2.0;
+constexpr double DELAY = 0.150;          // seconds held before spam starts
+constexpr double CPS_FIX = 2.0;          // calibration: raise/lower to hit target CPS
 constexpr double HALF = 0.5 / (CPS * CPS_FIX);
 
 struct State {
     bool enabled = true;
-    bool physical = false;
-    bool spamming = false;
-    bool down = false;
+    bool physical = false;   // finger is down
+    bool spamming = false;   // delay finished
+    bool down = false;       // what the game thinks
     bool injecting = false;
     TP pressedAt{};
     TP nextToggle{};
@@ -55,6 +54,7 @@ void reset() {
     s.physical = s.spamming = s.down = s.injecting = false;
 }
 
+// Called once per frame. Uses wall-clock time, not dt.
 void tick(GJBaseGameLayer* layer) {
     auto& s = getState();
     if (!s.enabled || !s.physical) return;
@@ -64,11 +64,11 @@ void tick(GJBaseGameLayer* layer) {
 
     auto now = Clock::now();
 
-    // UFO mode only
     if (!player->m_isBird) {
+        // Left UFO mode: restore a real hold.
         if (s.spamming && !s.down) inject(layer, true);
         s.spamming = false;
-        s.pressedAt = now;
+        s.pressedAt = now;   // delay restarts if we re-enter UFO mode
         return;
     }
 
@@ -80,13 +80,13 @@ void tick(GJBaseGameLayer* layer) {
         return;
     }
 
+    // At most one toggle per frame, scheduled from the previous toggle
+    // so frame quantization doesn't slow the average rate.
     if (now >= s.nextToggle) {
         inject(layer, !s.down);
         s.nextToggle = after(s.nextToggle, HALF);
-
-        if (s.nextToggle < now) {
-            s.nextToggle = after(now, HALF);
-        }
+        // Fell far behind (lag spike): resync instead of bursting.
+        if (s.nextToggle < now) s.nextToggle = after(now, HALF);
     }
 }
 
@@ -113,10 +113,9 @@ public:
         auto winSize = CCDirector::sharedDirector()->getWinSize();
 
         m_label = CCLabelBMFont::create(
-            ac::getState().enabled ? "AC: ON" : "AC: OFF",
+            ac::getState().enabled ? "UAC: ON" : "UAC: OFF",
             "bigFont.fnt"
         );
-
         if (!m_label) return false;
         m_label->setScale(0.45f);
 
@@ -126,10 +125,8 @@ public:
 
         auto menu = CCMenu::create(item, nullptr);
         menu->setPosition({0, 0});
-
-        // Moved 20 pixels higher
-        item->setPosition({winSize.width - 55.f, winSize.height - 25.f});
-
+        // Moved up from (height - 45) so it doesn't overlap the ball AC button.
+        item->setPosition({winSize.width - 55.f, winSize.height - 22.f});
         this->addChild(menu);
         return true;
     }
@@ -147,13 +144,12 @@ public:
             s.spamming = false;
         }
 
-        if (m_label) {
-            m_label->setString(s.enabled ? "AC: ON" : "AC: OFF");
-        }
+        if (m_label) m_label->setString(s.enabled ? "UAC: ON" : "UAC: OFF");
     }
 };
 
 class $modify(ACGameLayer, GJBaseGameLayer) {
+    // Track physical input; everything passes through to the game.
     void handleButton(bool down, int button, bool isPlayer1) {
         auto& s = ac::getState();
 
@@ -173,7 +169,6 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
         if (static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) {
             ac::tick(this);
         }
-
         GJBaseGameLayer::update(dt);
     }
 };
@@ -181,13 +176,8 @@ class $modify(ACGameLayer, GJBaseGameLayer) {
 class $modify(ACPlayLayer, PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
-
         ac::reset();
-
-        if (auto hud = ACHud::create()) {
-            this->addChild(hud, 1000);
-        }
-
+        if (auto hud = ACHud::create()) this->addChild(hud, 1000);
         return true;
     }
 
