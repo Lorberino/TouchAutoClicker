@@ -11,8 +11,8 @@ namespace ac {
 using Clock = std::chrono::steady_clock;
 using TP = Clock::time_point;
 
-constexpr double CPS = 8.8;
-constexpr double DELAY = 0.010;          // seconds held before spam starts
+constexpr double CPS = 6.6;
+constexpr double DELAY = 0.150;          // seconds held before spam starts
 constexpr double CPS_FIX = 2.0;          // calibration: raise/lower to hit target CPS
 constexpr double HALF = 0.5 / (CPS * CPS_FIX);
 
@@ -54,6 +54,13 @@ void reset() {
     s.physical = s.spamming = s.down = s.injecting = false;
 }
 
+// Cube = not in any other gamemode.
+bool isCube(PlayerObject* p) {
+    return !(p->m_isShip || p->m_isBall || p->m_isBird ||
+             p->m_isDart || p->m_isRobot || p->m_isSpider ||
+             p->m_isSwing);
+}
+
 // Called once per frame. Uses wall-clock time, not dt.
 void tick(GJBaseGameLayer* layer) {
     auto& s = getState();
@@ -64,11 +71,11 @@ void tick(GJBaseGameLayer* layer) {
 
     auto now = Clock::now();
 
-    if (!player->m_isBird) {
-        // Left UFO mode: restore a real hold.
+    if (!isCube(player)) {
+        // Left cube mode: restore a real hold.
         if (s.spamming && !s.down) inject(layer, true);
         s.spamming = false;
-        s.pressedAt = now;   // delay restarts if we re-enter UFO mode
+        s.pressedAt = now;   // delay restarts if we re-enter cube mode
         return;
     }
 
@@ -113,7 +120,7 @@ public:
         auto winSize = CCDirector::sharedDirector()->getWinSize();
 
         m_label = CCLabelBMFont::create(
-            ac::getState().enabled ? "UAC: ON" : "UAC: OFF",
+            ac::getState().enabled ? "CAC: ON" : "CAC: OFF",
             "bigFont.fnt"
         );
         if (!m_label) return false;
@@ -125,7 +132,7 @@ public:
 
         auto menu = CCMenu::create(item, nullptr);
         menu->setPosition({0, 0});
-        // Moved up from (height - 45) so it doesn't overlap the ball AC button.
+        // Same position as the UFO button.
         item->setPosition({winSize.width - 55.f, winSize.height - 22.f});
         this->addChild(menu);
         return true;
@@ -144,7 +151,7 @@ public:
             s.spamming = false;
         }
 
-        if (m_label) m_label->setString(s.enabled ? "UAC: ON" : "UAC: OFF");
+        if (m_label) m_label->setString(s.enabled ? "CAC: ON" : "CAC: OFF");
     }
 };
 
