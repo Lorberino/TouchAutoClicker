@@ -5,8 +5,8 @@
     "android": "2.2091"
   },
   "version": "v1.0.0",
-  "id": "ai.touchautoclicker-ufo",
-  "name": "UFO Auto Clicker",
+  "id": "ai.touchautoclicker-cube",
+  "name": "Cube Auto Clicker",
   "developer": "lilWC",
-  "description": "Auto-spam clicks in UFO mode while you hold."
+  "description": "Auto-spam clicks in cube mode while you hold."
 }
