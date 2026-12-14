@@ -13,12 +13,12 @@ using Clock = std::chrono::steady_clock;
 using TP = Clock::time_point;
 
 // ---- Tuning ----
-constexpr int    TRIGGER_TAPS   = 4;      // taps needed...
+constexpr int    TRIGGER_TAPS   = 2;      // taps needed...
 constexpr double TRIGGER_WINDOW = 0.500;  // ...within this many seconds to switch assist on
 constexpr double HOLD_EXIT      = 0.200;  // a press held longer than this is a hold: assist off
 constexpr double IDLE_EXIT      = 0.300;  // no new tap for this long: assist off
 constexpr double DUTY           = 0.5;    // fraction of each beat spent pressed
-constexpr double RATE_FIX       = 1.0;    // calibration like CPS_FIX: raise if assisted clicks feel too slow
+constexpr double RATE_FIX       = 4.0;    // calibration like CPS_FIX: raise if assisted clicks feel too slow
 constexpr double MIN_PERIOD     = 0.050;  // fastest tempo it will copy (20 CPS)
 constexpr double MAX_PERIOD     = 0.250;  // slowest tempo it will copy (4 CPS)
 constexpr double SMOOTH         = 0.3;    // how fast it follows tempo changes (0 to 1)
