@@ -11,7 +11,7 @@ namespace ac {
 using Clock = std::chrono::steady_clock;
 using TP = Clock::time_point;
 
-constexpr double CPS = 6.6;
+constexpr double CPS = 8.8;
 constexpr double DELAY = 0.150;          // seconds held before spam starts
 constexpr double CPS_FIX = 2.0;          // calibration: raise/lower to hit target CPS
 constexpr double HALF = 0.5 / (CPS * CPS_FIX);
@@ -76,6 +76,14 @@ void tick(GJBaseGameLayer* layer) {
         if (s.spamming && !s.down) inject(layer, true);
         s.spamming = false;
         s.pressedAt = now;   // delay restarts if we re-enter cube mode
+        return;
+    }
+
+    // Dash orb in use: keep the real hold and pause spam until the dash ends.
+    if (player->m_isDashing) {
+        if (s.spamming && !s.down) inject(layer, true);
+        s.spamming = false;
+        s.pressedAt = now;   // delay restarts after the dash
         return;
     }
 
