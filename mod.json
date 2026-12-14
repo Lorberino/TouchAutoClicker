@@ -5,8 +5,8 @@
     "android": "2.2091"
   },
   "version": "v1.0.0",
-  "id": "ai.touchautoclicker-cube",
-  "name": "Cube Auto Clicker",
+  "id": "ai.touchautoclicker-ship",
+  "name": "Ship Assist Clicker",
   "developer": "lilWC",
-  "description": "Auto-spam clicks in cube mode while you hold."
+  "description": "Fast taps in ship mode are evened out into a steady rhythm to help you fly straight. Holding does nothing."
 }
