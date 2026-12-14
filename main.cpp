@@ -2,7 +2,8 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <chrono>
-#include <cmath>
+#include <deque>
+#include <algorithm>
 
 using namespace geode::prelude;
 
@@ -11,19 +12,28 @@ namespace ac {
 using Clock = std::chrono::steady_clock;
 using TP = Clock::time_point;
 
-constexpr double CPS = 6.3;
-constexpr double DELAY = 0.150;          // seconds held before spam starts
-constexpr double CPS_FIX = 2.0;          // calibration: raise/lower to hit target CPS
-constexpr double HALF = 0.5 / (CPS * CPS_FIX);
+// ---- Tuning ----
+constexpr int    TRIGGER_TAPS   = 4;      // taps needed...
+constexpr double TRIGGER_WINDOW = 0.500;  // ...within this many seconds to switch assist on
+constexpr double HOLD_EXIT      = 0.200;  // a press held longer than this is a hold: assist off
+constexpr double IDLE_EXIT      = 0.300;  // no new tap for this long: assist off
+constexpr double DUTY           = 0.5;    // fraction of each beat spent pressed
+constexpr double RATE_FIX       = 1.0;    // calibration like CPS_FIX: raise if assisted clicks feel too slow
+constexpr double MIN_PERIOD     = 0.050;  // fastest tempo it will copy (20 CPS)
+constexpr double MAX_PERIOD     = 0.250;  // slowest tempo it will copy (4 CPS)
+constexpr double SMOOTH         = 0.3;    // how fast it follows tempo changes (0 to 1)
 
 struct State {
     bool enabled = true;
     bool physical = false;   // finger is down
-    bool spamming = false;   // delay finished
-    bool down = false;       // what the game thinks
+    bool gameDown = false;   // what the game thinks
+    bool assist = false;     // assist is active
     bool injecting = false;
-    TP pressedAt{};
-    TP nextToggle{};
+    double period = 0.1;     // seconds per beat (copied from your taps)
+    TP pressedAt{};          // when the current real press began
+    TP lastTap{};            // when the last real press began
+    TP cycleStart{};         // when the mod's current press began
+    std::deque<TP> taps;     // recent real presses
 };
 
 State& getState() {
@@ -35,73 +45,133 @@ double secs(TP a, TP b) {
     return std::chrono::duration<double>(b - a).count();
 }
 
-TP after(TP t, double s) {
-    return t + std::chrono::duration_cast<Clock::duration>(
-        std::chrono::duration<double>(s)
-    );
-}
-
 void inject(GJBaseGameLayer* layer, bool pressed) {
     auto& s = getState();
     s.injecting = true;
     layer->handleButton(pressed, 1, true);
     s.injecting = false;
-    s.down = pressed;
+    s.gameDown = pressed;
+}
+
+// Make the game match the finger again.
+void syncToFinger(GJBaseGameLayer* layer) {
+    auto& s = getState();
+    if (s.physical && !s.gameDown) inject(layer, true);
+    else if (!s.physical && s.gameDown) inject(layer, false);
+}
+
+void endAssist(GJBaseGameLayer* layer) {
+    auto& s = getState();
+    if (!s.assist) return;
+    s.assist = false;
+    s.taps.clear();
+    syncToFinger(layer);
 }
 
 void reset() {
     auto& s = getState();
-    s.physical = s.spamming = s.down = s.injecting = false;
+    s.physical = s.gameDown = s.assist = s.injecting = false;
+    s.taps.clear();
 }
 
-// Cube = not in any other gamemode.
-bool isCube(PlayerObject* p) {
-    return !(p->m_isShip || p->m_isBall || p->m_isBird ||
-             p->m_isDart || p->m_isRobot || p->m_isSpider ||
-             p->m_isSwing);
+// Real press/release. Returns true if the mod swallows it.
+bool onPhysical(GJBaseGameLayer* layer, bool down) {
+    auto& s = getState();
+    auto now = Clock::now();
+    auto* player = layer->m_player1;
+    bool active = s.enabled && player && player->m_isShip;
+
+    if (down) {
+        double gap = secs(s.lastTap, now);   // time since previous real press
+        s.physical = true;
+        s.pressedAt = now;
+        s.lastTap = now;
+
+        if (!active) {
+            s.assist = false;
+            s.taps.clear();
+            s.gameDown = true;
+            return false;
+        }
+
+        if (!s.assist) {
+            // Record the tap and look for fast tapping.
+            s.taps.push_back(now);
+            while (!s.taps.empty() && secs(s.taps.front(), now) > TRIGGER_WINDOW) {
+                s.taps.pop_front();
+            }
+
+            if (static_cast<int>(s.taps.size()) < TRIGGER_TAPS) {
+                s.gameDown = true;
+                return false;   // normal tap: pass through
+            }
+
+            double avg = secs(s.taps.front(), s.taps.back()) / (s.taps.size() - 1);
+            s.period = std::clamp(avg, MIN_PERIOD, MAX_PERIOD);
+            s.assist = true;
+        }
+        else if (gap >= MIN_PERIOD * 0.5 && gap <= IDLE_EXIT) {
+            // Follow tempo changes smoothly.
+            s.period = std::clamp(
+                s.period * (1.0 - SMOOTH) + gap * SMOOTH,
+                MIN_PERIOD, MAX_PERIOD
+            );
+        }
+
+        // Assist is on: press now and restart the beat from this tap.
+        if (!s.gameDown) inject(layer, true);
+        s.cycleStart = now;
+        return true;
+    }
+
+    // Finger lifted.
+    bool wasHold = secs(s.pressedAt, now) > HOLD_EXIT;
+    s.physical = false;
+    if (wasHold) s.taps.clear();
+
+    if (s.assist && active) return true;   // the mod controls releases
+
+    s.assist = false;
+    s.gameDown = false;
+    return false;
 }
 
 // Called once per frame. Uses wall-clock time, not dt.
 void tick(GJBaseGameLayer* layer) {
     auto& s = getState();
-    if (!s.enabled || !s.physical) return;
+    if (!s.assist) return;
 
     auto* player = layer->m_player1;
-    if (!player) return;
+    if (!s.enabled || !player || !player->m_isShip) {
+        endAssist(layer);
+        return;
+    }
 
     auto now = Clock::now();
 
-    if (!isCube(player)) {
-        // Left cube mode: restore a real hold.
-        if (s.spamming && !s.down) inject(layer, true);
-        s.spamming = false;
-        s.pressedAt = now;   // delay restarts if we re-enter cube mode
+    // Real hold: hand control back.
+    if (s.physical && secs(s.pressedAt, now) > HOLD_EXIT) {
+        endAssist(layer);
         return;
     }
 
-    // Dash orb in use: keep the real hold and pause spam until the dash ends.
-    if (player->m_isDashing) {
-        if (s.spamming && !s.down) inject(layer, true);
-        s.spamming = false;
-        s.pressedAt = now;   // delay restarts after the dash
+    // Stopped tapping: hand control back.
+    if (!s.physical && secs(s.lastTap, now) > IDLE_EXIT) {
+        endAssist(layer);
         return;
     }
 
-    if (!s.spamming) {
-        if (secs(s.pressedAt, now) < DELAY) return;
-        s.spamming = true;
-        inject(layer, false);
-        s.nextToggle = after(now, HALF);
-        return;
-    }
+    double beat = s.period / RATE_FIX;
 
-    // At most one toggle per frame, scheduled from the previous toggle
-    // so frame quantization doesn't slow the average rate.
-    if (now >= s.nextToggle) {
-        inject(layer, !s.down);
-        s.nextToggle = after(s.nextToggle, HALF);
-        // Fell far behind (lag spike): resync instead of bursting.
-        if (s.nextToggle < now) s.nextToggle = after(now, HALF);
+    // At most one toggle per frame.
+    if (s.gameDown) {
+        if (secs(s.cycleStart, now) >= beat * DUTY) inject(layer, false);
+    } else {
+        // You missed a beat: keep the rhythm going.
+        if (secs(s.cycleStart, now) >= beat) {
+            inject(layer, true);
+            s.cycleStart = now;
+        }
     }
 }
 
@@ -128,7 +198,7 @@ public:
         auto winSize = CCDirector::sharedDirector()->getWinSize();
 
         m_label = CCLabelBMFont::create(
-            ac::getState().enabled ? "CAC: ON" : "CAC: OFF",
+            ac::getState().enabled ? "SAC: ON" : "SAC: OFF",
             "bigFont.fnt"
         );
         if (!m_label) return false;
@@ -140,8 +210,8 @@ public:
 
         auto menu = CCMenu::create(item, nullptr);
         menu->setPosition({0, 0});
-        // Same position as the UFO button.
-        item->setPosition({winSize.width - 55.f, winSize.height - 22.f});
+        // One row below the ball AC button.
+        item->setPosition({winSize.width - 55.f, winSize.height - 68.f});
         this->addChild(menu);
         return true;
     }
@@ -151,30 +221,23 @@ public:
         s.enabled = !s.enabled;
 
         if (!s.enabled) {
-            if (auto pl = PlayLayer::get()) {
-                if (s.spamming && !s.down && s.physical) {
-                    ac::inject(pl, true);
-                }
-            }
-            s.spamming = false;
+            if (auto pl = PlayLayer::get()) ac::endAssist(pl);
+            s.taps.clear();
         }
 
-        if (m_label) m_label->setString(s.enabled ? "CAC: ON" : "CAC: OFF");
+        if (m_label) m_label->setString(s.enabled ? "SAC: ON" : "SAC: OFF");
     }
 };
 
 class $modify(ACGameLayer, GJBaseGameLayer) {
-    // Track physical input; everything passes through to the game.
+    // Real touches come through here; the mod may swallow them.
     void handleButton(bool down, int button, bool isPlayer1) {
         auto& s = ac::getState();
 
         if (!s.injecting && button == 1 && isPlayer1 &&
             static_cast<GJBaseGameLayer*>(PlayLayer::get()) == this) {
 
-            s.physical = down;
-            s.spamming = false;
-            s.down = down;
-            s.pressedAt = ac::Clock::now();
+            if (ac::onPhysical(this, down)) return;
         }
 
         GJBaseGameLayer::handleButton(down, button, isPlayer1);
