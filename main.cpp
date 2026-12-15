@@ -13,10 +13,10 @@ using TP = Clock::time_point;
 // ---- Tuning ----
 constexpr double FAST_WINDOW = 0.250;  // a click is "fast" if it comes within this of the previous click
 constexpr int    EXTRA_START = 3;      // first click of a fast run that gets an extra click
-constexpr int    EXTRA_EVERY = 2;      // then every Nth click after that
+constexpr int    EXTRA_EVERY = 1;      // then every Nth click after that
 constexpr double EXTRA_DELAY = 0.020;  // the extra click starts this long after your click starts
 constexpr double EXTRA_GAP   = 0.010;  // short release that separates your click from the extra one
-constexpr double EXTRA_HOLD  = 0.030;  // the extra click is held at least this long
+constexpr double EXTRA_HOLD  = 0.00;  // the extra click is held at least this long
 constexpr double HOLD_MAX    = 0.200;  // a press held longer than this is a hold, not a fast click
 
 static_assert(EXTRA_DELAY > EXTRA_GAP, "EXTRA_DELAY must be longer than EXTRA_GAP");
