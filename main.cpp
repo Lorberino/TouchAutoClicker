@@ -2,8 +2,6 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <chrono>
-#include <deque>
-#include <algorithm>
 
 using namespace geode::prelude;
 
@@ -13,27 +11,32 @@ using Clock = std::chrono::steady_clock;
 using TP = Clock::time_point;
 
 // ---- Tuning ----
-constexpr int    TRIGGER_TAPS   = 2;      // taps needed...
-constexpr double TRIGGER_WINDOW = 0.500;  // ...within this many seconds to switch assist on
-constexpr double HOLD_EXIT      = 0.200;  // a press held longer than this is a hold: assist off
-constexpr double IDLE_EXIT      = 0.300;  // no new tap for this long: assist off
-constexpr double DUTY           = 0.5;    // fraction of each beat spent pressed
-constexpr double RATE_FIX       = 4.0;    // calibration like CPS_FIX: raise if assisted clicks feel too slow
-constexpr double MIN_PERIOD     = 0.050;  // fastest tempo it will copy (20 CPS)
-constexpr double MAX_PERIOD     = 0.250;  // slowest tempo it will copy (4 CPS)
-constexpr double SMOOTH         = 0.3;    // how fast it follows tempo changes (0 to 1)
+constexpr double FAST_WINDOW = 0.250;  // a click is "fast" if it comes within this of the previous click
+constexpr int    EXTRA_START = 3;      // first click of a fast run that gets an extra click
+constexpr int    EXTRA_EVERY = 2;      // then every Nth click after that
+constexpr double EXTRA_DELAY = 0.020;  // the extra click starts this long after your click starts
+constexpr double EXTRA_GAP   = 0.010;  // short release that separates your click from the extra one
+constexpr double EXTRA_HOLD  = 0.030;  // the extra click is held at least this long
+constexpr double HOLD_MAX    = 0.200;  // a press held longer than this is a hold, not a fast click
+
+static_assert(EXTRA_DELAY > EXTRA_GAP, "EXTRA_DELAY must be longer than EXTRA_GAP");
+
+enum class Phase { Idle, Delay, Gap, Pulse };
 
 struct State {
     bool enabled = true;
     bool physical = false;   // finger is down
     bool gameDown = false;   // what the game thinks
-    bool assist = false;     // assist is active
     bool injecting = false;
-    double period = 0.1;     // seconds per beat (copied from your taps)
+
+    int comboCount = 0;      // clicks in the current fast run (this one included)
     TP pressedAt{};          // when the current real press began
-    TP lastTap{};            // when the last real press began
-    TP cycleStart{};         // when the mod's current press began
-    std::deque<TP> taps;     // recent real presses
+    TP lastPress{};          // when the previous real press began
+
+    Phase phase = Phase::Idle;
+    TP phaseAt{};            // when the current phase ends
+    bool modDown = false;    // the extra click is being held
+    bool forceUp = false;    // short forced release before the extra click
 };
 
 State& getState() {
@@ -45,6 +48,18 @@ double secs(TP a, TP b) {
     return std::chrono::duration<double>(b - a).count();
 }
 
+TP after(TP t, double s) {
+    return t + std::chrono::duration_cast<Clock::duration>(
+        std::chrono::duration<double>(s)
+    );
+}
+
+// What the game should see: your finger or the extra click, minus the forced gap.
+bool wanted() {
+    auto& s = getState();
+    return (s.physical || s.modDown) && !s.forceUp;
+}
+
 void inject(GJBaseGameLayer* layer, bool pressed) {
     auto& s = getState();
     s.injecting = true;
@@ -53,25 +68,38 @@ void inject(GJBaseGameLayer* layer, bool pressed) {
     s.gameDown = pressed;
 }
 
-// Make the game match the finger again.
-void syncToFinger(GJBaseGameLayer* layer) {
-    auto& s = getState();
-    if (s.physical && !s.gameDown) inject(layer, true);
-    else if (!s.physical && s.gameDown) inject(layer, false);
+// Make the game match what it should see.
+void syncGame(GJBaseGameLayer* layer) {
+    bool want = wanted();
+    if (want != getState().gameDown) inject(layer, want);
 }
 
-void endAssist(GJBaseGameLayer* layer) {
+// Drop any extra click in progress and hand the button back to your finger.
+void cancelExtra() {
     auto& s = getState();
-    if (!s.assist) return;
-    s.assist = false;
-    s.taps.clear();
-    syncToFinger(layer);
+    s.phase = Phase::Idle;
+    s.modDown = false;
+    s.forceUp = false;
+}
+
+void endExtra(GJBaseGameLayer* layer) {
+    cancelExtra();
+    syncGame(layer);
 }
 
 void reset() {
     auto& s = getState();
-    s.physical = s.gameDown = s.assist = s.injecting = false;
-    s.taps.clear();
+    s.physical = s.gameDown = s.injecting = false;
+    s.comboCount = 0;
+    s.pressedAt = s.lastPress = TP{};
+    cancelExtra();
+}
+
+// True while you're in a fast run that is getting extra clicks.
+bool boosting() {
+    auto& s = getState();
+    return s.enabled && s.comboCount >= EXTRA_START &&
+           secs(s.lastPress, Clock::now()) <= FAST_WINDOW;
 }
 
 // Real press/release. Returns true if the mod swallows it.
@@ -81,98 +109,78 @@ bool onPhysical(GJBaseGameLayer* layer, bool down) {
     auto* player = layer->m_player1;
     bool active = s.enabled && player && player->m_isShip;
 
-    if (down) {
-        double gap = secs(s.lastTap, now);   // time since previous real press
-        s.physical = true;
+    s.physical = down;
+
+    if (!active) {
+        // Not in ship mode (or mod off): plain pass-through.
+        cancelExtra();
+        s.comboCount = 0;
+    }
+    else if (down) {
         s.pressedAt = now;
-        s.lastTap = now;
+        cancelExtra();   // a new click ends any extra click still running
 
-        if (!active) {
-            s.assist = false;
-            s.taps.clear();
-            s.gameDown = true;
-            return false;
+        // Count fast clicks in a row.
+        if (secs(s.lastPress, now) <= FAST_WINDOW) s.comboCount++;
+        else s.comboCount = 1;
+        s.lastPress = now;
+
+        // 3rd, 5th, 7th... click of a fast run gets an extra click.
+        if (s.comboCount >= EXTRA_START &&
+            (s.comboCount - EXTRA_START) % EXTRA_EVERY == 0) {
+            s.phase = Phase::Delay;
+            s.phaseAt = after(now, EXTRA_DELAY - EXTRA_GAP);
         }
-
-        if (!s.assist) {
-            // Record the tap and look for fast tapping.
-            s.taps.push_back(now);
-            while (!s.taps.empty() && secs(s.taps.front(), now) > TRIGGER_WINDOW) {
-                s.taps.pop_front();
-            }
-
-            if (static_cast<int>(s.taps.size()) < TRIGGER_TAPS) {
-                s.gameDown = true;
-                return false;   // normal tap: pass through
-            }
-
-            double avg = secs(s.taps.front(), s.taps.back()) / (s.taps.size() - 1);
-            s.period = std::clamp(avg, MIN_PERIOD, MAX_PERIOD);
-            s.assist = true;
-        }
-        else if (gap >= MIN_PERIOD * 0.5 && gap <= IDLE_EXIT) {
-            // Follow tempo changes smoothly.
-            s.period = std::clamp(
-                s.period * (1.0 - SMOOTH) + gap * SMOOTH,
-                MIN_PERIOD, MAX_PERIOD
-            );
-        }
-
-        // Assist is on: press now and restart the beat from this tap.
-        if (!s.gameDown) inject(layer, true);
-        s.cycleStart = now;
-        return true;
+    }
+    else if (secs(s.pressedAt, now) > HOLD_MAX) {
+        s.comboCount = 0;   // a hold breaks the fast run
     }
 
-    // Finger lifted.
-    bool wasHold = secs(s.pressedAt, now) > HOLD_EXIT;
-    s.physical = false;
-    if (wasHold) s.taps.clear();
-
-    if (s.assist && active) return true;   // the mod controls releases
-
-    s.assist = false;
-    s.gameDown = false;
-    return false;
+    bool want = wanted();
+    if (want == s.gameDown) return true;   // game already matches: swallow
+    if (want == down) {                    // same as the real event: pass through
+        s.gameDown = want;
+        return false;
+    }
+    inject(layer, want);
+    return true;
 }
 
 // Called once per frame. Uses wall-clock time, not dt.
 void tick(GJBaseGameLayer* layer) {
     auto& s = getState();
-    if (!s.assist) return;
+    if (s.phase == Phase::Idle) return;
 
     auto* player = layer->m_player1;
     if (!s.enabled || !player || !player->m_isShip) {
-        endAssist(layer);
+        endExtra(layer);
         return;
     }
 
     auto now = Clock::now();
+    if (now < s.phaseAt) return;
 
-    // Real hold: hand control back.
-    if (s.physical && secs(s.pressedAt, now) > HOLD_EXIT) {
-        endAssist(layer);
-        return;
+    switch (s.phase) {
+        case Phase::Delay:   // cut your click short with a brief release
+            s.forceUp = true;
+            s.phase = Phase::Gap;
+            s.phaseAt = after(now, EXTRA_GAP);
+            break;
+        case Phase::Gap:     // gap over: the extra click
+            s.forceUp = false;
+            s.modDown = true;
+            s.phase = Phase::Pulse;
+            s.phaseAt = after(now, EXTRA_HOLD);
+            break;
+        case Phase::Pulse:   // extra click over
+            s.modDown = false;
+            s.phase = Phase::Idle;
+            break;
+        default:
+            break;
     }
 
-    // Stopped tapping: hand control back.
-    if (!s.physical && secs(s.lastTap, now) > IDLE_EXIT) {
-        endAssist(layer);
-        return;
-    }
-
-    double beat = s.period / RATE_FIX;
-
-    // At most one toggle per frame.
-    if (s.gameDown) {
-        if (secs(s.cycleStart, now) >= beat * DUTY) inject(layer, false);
-    } else {
-        // You missed a beat: keep the rhythm going.
-        if (secs(s.cycleStart, now) >= beat) {
-            inject(layer, true);
-            s.cycleStart = now;
-        }
-    }
+    syncGame(layer);
 }
 
 }
@@ -180,6 +188,7 @@ void tick(GJBaseGameLayer* layer) {
 class ACHud : public CCLayer {
 protected:
     CCLabelBMFont* m_label = nullptr;
+    bool m_lastActive = false;
 
 public:
     static ACHud* create() {
@@ -213,7 +222,22 @@ public:
         // One row below the ball AC button.
         item->setPosition({winSize.width - 55.f, winSize.height - 68.f});
         this->addChild(menu);
+
+        this->scheduleUpdate();
         return true;
+    }
+
+    // Green "ACTIVE" label while extra clicks are being added.
+    void update(float) {
+        bool on = ac::boosting();
+        if (!m_label || on == m_lastActive) return;
+
+        auto& s = ac::getState();
+        m_lastActive = on;
+        m_label->setString(
+            on ? "SAC: ACTIVE" : (s.enabled ? "SAC: ON" : "SAC: OFF")
+        );
+        m_label->setColor(on ? ccc3(0, 255, 0) : ccc3(255, 255, 255));
     }
 
     void onToggle(CCObject*) {
@@ -221,8 +245,9 @@ public:
         s.enabled = !s.enabled;
 
         if (!s.enabled) {
-            if (auto pl = PlayLayer::get()) ac::endAssist(pl);
-            s.taps.clear();
+            s.comboCount = 0;
+            if (auto pl = PlayLayer::get()) ac::endExtra(pl);
+            else ac::cancelExtra();
         }
 
         if (m_label) m_label->setString(s.enabled ? "SAC: ON" : "SAC: OFF");
